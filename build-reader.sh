@@ -3,18 +3,26 @@ set -euo pipefail
 
 source_dir="$(cd "$(dirname "$0")" && pwd)"
 app="$1"
+executable="FolderReader"
+identifier="com.norcy.AutoStartup.reader"
+display_name="AutoStartup Folder Reader"
+if [[ "${2:-}" == "script" ]]; then
+    executable="ScriptReader"
+    identifier="com.norcy.AutoStartup.script-reader"
+    display_name="AutoStartup Script Reader"
+fi
 mkdir -p "$app/Contents/MacOS"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.norcy.AutoStartup.reader</string>
+    <string>$identifier</string>
     <key>CFBundleExecutable</key>
-    <string>FolderReader</string>
+    <string>$executable</string>
     <key>CFBundleName</key>
-    <string>AutoStartup Folder Reader</string>
+    <string>$display_name</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSUIElement</key>
@@ -23,6 +31,6 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 /usr/bin/xcrun swiftc -module-cache-path "${TMPDIR:-/tmp}/autostartup-swift-cache" \
-    "$source_dir/FolderReader.swift" -o "$app/Contents/MacOS/FolderReader"
+    "$source_dir/FolderReader.swift" -o "$app/Contents/MacOS/$executable"
 /usr/bin/codesign --force --sign - --entitlements "$source_dir/Reader.entitlements" "$app"
 /usr/bin/codesign --verify --strict "$app"

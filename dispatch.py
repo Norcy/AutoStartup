@@ -9,10 +9,23 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 import time
 
 STORAGE = Path.home() / 'Library/Application Support/AutoStartup'
 READER = Path.home() / 'Applications/AutoStartup Folder Reader.app/Contents/MacOS/FolderReader'
+TASK_LOCATION = STORAGE / 'task-location.json'
+PERSONAL_TASKS = STORAGE / 'tasks.json'
+SCRIPT_READER = Path.home() / 'Applications/AutoStartup Script Reader.app/Contents/MacOS/ScriptReader'
+
+
+def write_file(path, data):
+    with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+        temporary.write(data)
+    try:
+        os.replace(temporary.name, path)
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
 
 
 def read_source(reader, path):
@@ -22,8 +35,33 @@ def read_source(reader, path):
     return result.stdout
 
 
+def read_script(reader, script):
+    path = Path(script)
+    if not path.is_absolute():
+        return read_source(reader, script)
+
+    try:
+        return path.read_bytes()
+    except PermissionError:
+        if not SCRIPT_READER.is_file():
+            raise
+        result = subprocess.run([SCRIPT_READER, '--read', script], capture_output=True, timeout=15)
+        detail = result.stderr.decode(errors='replace').strip()
+        if result.returncode == os.EX_NOPERM:
+            raise PermissionError(detail)
+        if result.returncode != 0:
+            raise RuntimeError(detail)
+        return result.stdout
+
+
 def load_tasks(reader, manifest):
-    tasks = json.loads(read_source(reader, manifest))
+    path = Path(manifest)
+    data = path.read_bytes() if path.is_absolute() else read_source(reader, manifest)
+    return parse_tasks(data)
+
+
+def parse_tasks(data):
+    tasks = json.loads(data)
     if not isinstance(tasks, dict):
         raise ValueError('The task list must be a JSON object')
     for name, task in tasks.items():
@@ -38,10 +76,10 @@ def load_tasks(reader, manifest):
                 raise ValueError(f'{name}: app must be an installed .app name')
         if 'script' in task:
             if not isinstance(script, str):
-                raise ValueError(f'{name}: script must be a Python path relative to the task folder')
+                raise ValueError(f'{name}: script must be a Python file path')
             path = PurePosixPath(script)
-            if path.is_absolute() or '..' in path.parts or path.suffix != '.py':
-                raise ValueError(f'{name}: script must be a Python path relative to the task folder')
+            if '..' in path.parts or path.suffix != '.py':
+                raise ValueError(f'{name}: script must be a Python file path')
         daily = task.get('daily')
         if daily is not None:
             if not isinstance(daily, str) or not re.fullmatch(r'[0-9]{2}:[0-9]{2}', daily):
@@ -86,7 +124,7 @@ def run_task(reader, storage, name, task):
                         stdout=log, stderr=log, timeout=15,
                     )
                 else:
-                    source = read_source(reader, task['script'])
+                    source = read_script(reader, task['script'])
                     result = subprocess.run(
                         ['/usr/bin/python3', '-'], input=source, stdout=log, stderr=log, timeout=180,
                         env={**os.environ, **task.get('environment', {})},
@@ -141,9 +179,7 @@ def supervise(reader, manifest, storage):
                     if name in running:
                         continue
                     state[name] = attempted
-                    pending_state = state_path.with_suffix('.tmp')
-                    pending_state.write_text(json.dumps(state))
-                    pending_state.replace(state_path)
+                    write_file(state_path, json.dumps(state).encode())
                     running[name] = workers.submit(run_task, reader, storage, name, task)
             except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
                 logging.error('Cannot load or schedule tasks: %s', error)
@@ -157,7 +193,16 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--check', action='store_true')
     action.add_argument('--run')
+    action.add_argument('--probe')
     arguments = parser.parse_args()
+    if arguments.probe:
+        try:
+            compile(read_script(arguments.reader, arguments.probe), arguments.probe, 'exec')
+        except PermissionError as error:
+            print(error, file=sys.stderr)
+            return os.EX_NOPERM
+        return 0
+
     os.umask(0o077)
     STORAGE.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
@@ -174,7 +219,7 @@ def main():
             if 'app' in task:
                 installed_app(task['app'])
             else:
-                compile(read_source(arguments.reader, task['script']), task['script'], 'exec')
+                compile(read_script(arguments.reader, task['script']), task['script'], 'exec')
             logging.info('%s validated', name)
         return 0
     supervise(arguments.reader, arguments.manifest, STORAGE)

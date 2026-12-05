@@ -1,14 +1,41 @@
 # AutoStartup
 
-让 Mac 登录后自动运行你自己的任务。只安装一次，以后都在同一个目录添加和修改任务。
+让 Mac 自动运行你自己的启动任务。
 
-1. [下载 AutoStartup](https://github.com/Norcy/AutoStartup/archive/refs/heads/main.zip)，解压后双击 **install.command**，在弹窗里允许读取任务文件夹。
-2. 安装会打开任务文件夹。把脚本放进去，再在 `tasks.json` 里登记：
+## 痛点
 
-   ```json
-   {
-     "my-task": {"script": "my-task.py", "on_start": true}
-   }
+- **新增任务麻烦**
+
+  每加一个想自动运行的脚本都得单独配置一个启动任务。
+- **修改时间麻烦**
+
+  想改运行时间还得去系统里找当初配置的启动任务。
+- **更新脚本麻烦**
+
+  如果启动任务里保存的是安装时的代码就得在改完脚本后重新安装。忘了装就会继续跑旧版。
+
+## 使用
+
+1. **安装工具**
+
+   ```sh
+   git clone https://github.com/Norcy/AutoStartup.git
+   cd AutoStartup
+   ./autostartup install
    ```
 
-下次登录就会运行。也可以把 `"on_start": true` 换成 `"daily": "09:00"`，每天定时运行。
+2. **添加任务**
+
+   直接填脚本的绝对路径。只有 macOS 拒绝后台读取时才需要授权脚本所在的目录。
+
+   ```sh
+   ./autostartup add /path/to/my-task.py
+   ```
+
+   任务默认在登录时运行。想每天早上 9 点运行就加 `--daily 09:00`。
+
+3. **查看任务**
+
+   ```sh
+   ./autostartup list
+   ```
