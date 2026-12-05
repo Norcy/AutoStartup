@@ -6,9 +6,8 @@ import plistlib
 import subprocess
 import sys
 
-from dispatch import PERSONAL_TASKS, READER, STORAGE, TASK_LOCATION, write_file
+from dispatch import CONFIGURATION, LABEL, PERSONAL_TASKS, READER, STORAGE, TASK_LOCATION, write_file
 
-LABEL = 'com.norcy.AutoStartup'
 LAUNCHCTL = '/bin/launchctl'
 
 
@@ -24,13 +23,11 @@ os.umask(0o077)
 source = Path(__file__).resolve().parent
 domain = f'gui/{os.getuid()}'
 job = f'{domain}/{LABEL}'
-agents = Path.home() / 'Library/LaunchAgents'
-configuration = agents / f'{LABEL}.plist'
 subprocess.run([LAUNCHCTL, 'print', domain], stdout=subprocess.DEVNULL, check=True)
 
 selected_folder = None
 if args.quick_start:
-    if configuration.exists():
+    if CONFIGURATION.exists():
         sys.exit('AutoStartup 已安装。')
     STORAGE.mkdir(parents=True, exist_ok=True)
     try:
@@ -62,7 +59,7 @@ if args.prepare:
     sys.exit(0)
 
 STORAGE.mkdir(parents=True, exist_ok=True)
-agents.mkdir(parents=True, exist_ok=True)
+CONFIGURATION.parent.mkdir(parents=True, exist_ok=True)
 installed = STORAGE / 'dispatch.py'
 settings = plistlib.dumps({
     'Label': LABEL,
@@ -71,14 +68,14 @@ settings = plistlib.dumps({
     'KeepAlive': True,
     'StandardErrorPath': str(STORAGE / 'launchd.log'),
 })
-previous = {path: path.read_bytes() if path.exists() else None for path in (installed, configuration)}
+previous = {path: path.read_bytes() if path.exists() else None for path in (installed, CONFIGURATION)}
 loaded = subprocess.run([LAUNCHCTL, 'print', job], capture_output=True).returncode == 0
 if loaded:
     subprocess.run([LAUNCHCTL, 'bootout', job], check=True)
 try:
     write_file(installed, (source / 'dispatch.py').read_bytes())
-    write_file(configuration, settings)
-    subprocess.run([LAUNCHCTL, 'bootstrap', domain, str(configuration)], check=True)
+    write_file(CONFIGURATION, settings)
+    subprocess.run([LAUNCHCTL, 'bootstrap', domain, str(CONFIGURATION)], check=True)
 except (OSError, subprocess.CalledProcessError):
     for path, data in previous.items():
         if data is None:
@@ -86,7 +83,7 @@ except (OSError, subprocess.CalledProcessError):
         else:
             write_file(path, data)
     if loaded:
-        subprocess.run([LAUNCHCTL, 'bootstrap', domain, str(configuration)], check=True)
+        subprocess.run([LAUNCHCTL, 'bootstrap', domain, str(CONFIGURATION)], check=True)
     raise
 if selected_folder is not None:
     location = {'folder': str(selected_folder), 'manifest': args.manifest}

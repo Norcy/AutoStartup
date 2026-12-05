@@ -5,13 +5,17 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+import unicodedata
 import uuid
 
-from dispatch import PERSONAL_TASKS, SCRIPT_READER, STORAGE, TASK_LOCATION, installed_app, parse_tasks, write_file
+from dispatch import (
+    CONFIGURATION, READER, SCRIPT_READER, STORAGE, TASK_LOCATION, installed_app, load_tasks, parse_tasks, write_file,
+)
 
 
 def probe_script(script):
@@ -52,8 +56,18 @@ def authorize_script(script):
             subprocess.run(['/bin/bash', str(builder), str(SCRIPT_READER.parents[2]), 'script'], check=True)
         subprocess.run([str(SCRIPT_READER), '--authorize', str(script)], stdout=subprocess.DEVNULL, check=True)
         code, detail = probe_script(script)
+        if code == os.EX_NOPERM:
+            raise PermissionError('所选目录的授权已保存。后台仍无法读取当前脚本。')
     if code != 0:
         raise RuntimeError(detail or f'后台检查失败。退出码 {code}')
+
+
+def display_width(value):
+    # 中文字符通常占两格。按终端占用格数补空格才能让中英文表格对齐。
+    return sum(
+        2 if unicodedata.east_asian_width(char) in ('F', 'W') else 1
+        for char in value if not unicodedata.combining(char)
+    )
 
 
 def main():
@@ -80,33 +94,56 @@ def main():
             authorize_script(args.script.expanduser())
             print('脚本可由后台读取')
             return 0
-        folder = None
-        if args.folder is None and PERSONAL_TASKS.is_file():
-            manifest = PERSONAL_TASKS
-        else:
-            if args.folder is None:
-                if not TASK_LOCATION.exists():
-                    parser.error('请先安装 AutoStartup。已有任务文件夹也可用 --folder 指定。')
+        folder = args.folder
+        manifest_name = args.manifest
+        manifest = None
+        installed_manifest = False
+        if folder is None:
+            if CONFIGURATION.is_file():
+                # 已安装的 LaunchAgent 决定实际读取哪份清单。旧安装没有保存目录信息时也能列出任务。
+                installed_args = plistlib.loads(CONFIGURATION.read_bytes())['ProgramArguments']
+                if manifest_name is None and '--manifest' in installed_args:
+                    manifest_name = installed_args[installed_args.index('--manifest') + 1]
+                installed_manifest = manifest_name is not None
+                if args.command == 'add' and '--script-root' in installed_args:
+                    folder = Path(installed_args[installed_args.index('--script-root') + 1])
+            if manifest_name is not None and Path(manifest_name).is_absolute():
+                manifest = Path(manifest_name)
+                folder = None
+            elif folder is None and not (installed_manifest and args.command == 'list') and TASK_LOCATION.is_file():
                 location = json.loads(TASK_LOCATION.read_bytes())
                 folder = Path(location['folder'])
-                manifest_name = args.manifest or location['manifest']
-            else:
-                folder = args.folder.expanduser()
-                manifest_name = args.manifest or 'tasks.json'
-            folder = folder.resolve(strict=True)
-            manifest = (folder / manifest_name).resolve(strict=True)
+                manifest_name = manifest_name or location['manifest']
+        if folder is not None:
+            folder = folder.expanduser().resolve(strict=True)
+            manifest = (folder / (manifest_name or 'tasks.json')).resolve(strict=True)
             if not manifest.is_relative_to(folder):
                 raise ValueError('任务清单必须放在任务文件夹里')
+        if manifest is None and manifest_name is None:
+            parser.error('请先运行 ./autostartup install。')
         if args.command == 'list':
-            for name, task in parse_tasks(manifest.read_bytes()).items():
+            tasks = load_tasks(READER, manifest_name) if manifest is None else parse_tasks(manifest.read_bytes())
+            if not tasks:
+                print('暂无任务')
+                return 0
+            rows = [('任务', '运行时间', '脚本 / 应用')]
+            for name, task in tasks.items():
                 times = []
                 if task.get('on_start'):
                     times.append('登录时')
                 if 'daily' in task:
                     times.append(task['daily'].strftime('每天 %H:%M'))
-                print(f'{name}\t{" / ".join(times)}\t{task.get("script") or task["app"]}')
+                rows.append((name, ' / '.join(times), task.get('script') or task['app']))
+            widths = [max(map(display_width, column)) for column in zip(*rows)]
+            for index, row in enumerate(rows):
+                aligned = [value + ' ' * (width - display_width(value)) for value, width in zip(row[:-1], widths)]
+                print(*aligned, row[-1], sep='  ')
+                if index == 0:
+                    print('  '.join('─' * width for width in (*widths[:2], min(widths[2], 40))))
             return 0
 
+        if manifest is None:
+            parser.error('请用 --folder 指定原来的任务文件夹。')
         target = Path(args.target).expanduser()
         name = args.name or re.sub(r'[^a-z0-9]+', '-', target.stem.lower()).strip('-')
         if not name:
@@ -147,7 +184,7 @@ def main():
             write_file(manifest, updated)
         print(f'已添加 {name}')
         return 0
-    except (OSError, RuntimeError, SyntaxError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, SyntaxError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError) as error:
         parser.error(str(error))
 
 

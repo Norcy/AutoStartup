@@ -12,6 +12,8 @@ import sys
 from tempfile import NamedTemporaryFile
 import time
 
+LABEL = 'com.norcy.AutoStartup'
+CONFIGURATION = Path.home() / 'Library/LaunchAgents' / f'{LABEL}.plist'
 STORAGE = Path.home() / 'Library/Application Support/AutoStartup'
 READER = Path.home() / 'Applications/AutoStartup Folder Reader.app/Contents/MacOS/FolderReader'
 TASK_LOCATION = STORAGE / 'task-location.json'

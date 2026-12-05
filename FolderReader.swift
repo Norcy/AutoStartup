@@ -41,7 +41,9 @@ do {
         app.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.title = "Authorize AutoStartup"
-        panel.message = "Select the folder containing \(script?.lastPathComponent ?? path). You can select a parent folder to include its subfolders."
+        panel.message = scriptReader
+            ? "Select a folder to grant AutoStartup read access."
+            : "Select the task folder containing \(path)."
         panel.prompt = "Allow Read Access"
         panel.directoryURL = script?.deletingLastPathComponent() ?? URL(
             fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true
@@ -54,14 +56,12 @@ do {
         }
 
         let folder = selected.standardizedFileURL
-        if let script {
-            guard script.pathComponents.starts(with: folder.pathComponents) else {
-                throw CocoaError(.fileReadNoPermission)
-            }
-            relativePath = script.pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
+        if scriptReader {
+            // 记住用户实际选择的目录。脚本是否可读由后台运行前检查。
             bookmark = bookmarkURL(in: storage, for: folder)
+        } else {
+            _ = try Data(contentsOf: fileURL(in: folder, relativePath: relativePath))
         }
-        _ = try Data(contentsOf: fileURL(in: folder, relativePath: relativePath))
         let data = try folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
         try data.write(to: bookmark, options: .atomic)
