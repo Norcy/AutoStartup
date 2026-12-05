@@ -1,20 +1,20 @@
 # AutoStartup
 
-Run apps and scripts when you log in to your Mac. One LaunchAgent reads your task list and runs each task independently.
+Mac 登录后自动打开 App、运行脚本，也能每天定时执行。只需安装一次，之后改任务清单即可。
 
-## Install
+## 安装
 
-You need macOS with Xcode or its Command Line Tools. From this repository, run the following and select the folder containing your `tasks.json` when asked:
+需要 Xcode 或其命令行工具。在仓库根目录运行：
 
 ```sh
 /usr/bin/python3 install.py
 ```
 
-To try the bundled example first, run `/usr/bin/python3 install.py --manifest examples/tasks.json` and select the root of this repository. Use `--authorize` to select a different task folder later. The folder reader keeps read-only access to the folder you choose. List only scripts you trust: AutoStartup runs them with your macOS user privileges.
+首次选择存放 `tasks.json` 和脚本的目录，授予只读权限。想先试用，可加 `--manifest examples/tasks.json` 并选择本仓库根目录。
 
-## Configure tasks
+## 添加任务
 
-Put `tasks.json` and your scripts in the folder you authorized. Use a unique lowercase task name for each entry.
+在已授权目录中编辑 `tasks.json`：
 
 ```json
 {
@@ -23,20 +23,16 @@ Put `tasks.json` and your scripts in the folder you authorized. Use a unique low
 }
 ```
 
-- `app` opens an installed app from `~/Applications` or `/Applications`.
-- `script` runs a standalone Python file relative to the task folder. It is read for each run, passed to system Python over standard input, and has a three-minute timeout. To set variables for a script, add an `environment` object of string values.
-- `on_start` runs once per current macOS login session. If you add a login task during that session, it is eligible on the next check.
-- `daily` uses local time. AutoStartup runs today's missed job when the Mac wakes or you log in. You can combine both triggers. If they are due together, AutoStartup runs the task once.
+- `app` 填已安装的 App 名称，可放在用户或系统「应用程序」目录。
+- `script` 填相对于任务目录的独立 Python 脚本路径，最长运行 3 分钟。
+- `on_start` 每次登录运行一次。`daily` 按本地时间运行，错过当天的定时点会在唤醒或登录后补跑。
 
-AutoStartup checks the task list every 30 seconds. Edit the list or scripts without reinstalling.
-
-## Run or inspect a task
+## 手动运行和日志
 
 ```sh
 /usr/bin/python3 "$HOME/Library/Application Support/AutoStartup/dispatch.py" --run backup
-launchctl print "gui/$(id -u)/com.norcy.AutoStartup"
 ```
 
-If you installed with a custom manifest path, pass the same `--manifest` option to `dispatch.py`. The task output lives in `~/Library/Application Support/AutoStartup/` as `<name>.log`. Check `dispatch.log` for scheduling and exit codes.
+如果安装时指定了 `--manifest`，手动运行时也传同一个值。日志在 `~/Library/Application Support/AutoStartup/`，调度记录看 `dispatch.log`，任务输出看同名日志。
 
-To stop AutoStartup and remove login startup, run `launchctl bootout "gui/$(id -u)/com.norcy.AutoStartup"` and remove `~/Library/LaunchAgents/com.norcy.AutoStartup.plist`. Your task folder is left in place.
+停用自启时，执行 `launchctl bootout "gui/$(id -u)/com.norcy.AutoStartup"`，再移除 `~/Library/LaunchAgents/com.norcy.AutoStartup.plist`。
