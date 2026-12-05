@@ -18,6 +18,7 @@ STORAGE = Path.home() / 'Library/Application Support/AutoStartup'
 READER = Path.home() / 'Applications/AutoStartup Folder Reader.app/Contents/MacOS/FolderReader'
 TASK_LOCATION = STORAGE / 'task-location.json'
 PERSONAL_TASKS = STORAGE / 'tasks.json'
+LINKS = STORAGE / 'links.json'
 SCRIPT_READER = Path.home() / 'Applications/AutoStartup Script Reader.app/Contents/MacOS/ScriptReader'
 
 
@@ -37,17 +38,17 @@ def read_source(reader, path):
     return result.stdout
 
 
-def read_script(reader, script):
-    path = Path(script)
+def read_file(reader, name):
+    path = Path(name)
     if not path.is_absolute():
-        return read_source(reader, script)
+        return read_source(reader, name)
 
     try:
         return path.read_bytes()
     except PermissionError:
         if not SCRIPT_READER.is_file():
             raise
-        result = subprocess.run([SCRIPT_READER, '--read', script], capture_output=True, timeout=15)
+        result = subprocess.run([SCRIPT_READER, '--read', name], capture_output=True, timeout=15)
         detail = result.stderr.decode(errors='replace').strip()
         if result.returncode == os.EX_NOPERM:
             raise PermissionError(detail)
@@ -57,14 +58,36 @@ def read_script(reader, script):
 
 
 def load_tasks(reader, manifest, script_root=None):
-    path = Path(manifest)
-    data = path.read_bytes() if path.is_absolute() else read_source(reader, manifest)
-    tasks = parse_tasks(data)
+    tasks = parse_tasks(read_file(reader, manifest))
     if script_root is not None:
         for task in tasks.values():
             if 'script' in task:
                 # 仓库清单保留可移植的路径。后台从安装时指定的仓库目录读取源文件。
                 task['script'] = str(script_root / task['script'])
+    return tasks
+
+
+def linked_manifests():
+    return json.loads(LINKS.read_bytes()) if LINKS.is_file() else {}
+
+
+def load_all_tasks(reader, manifest, script_root=None, *, links=None):
+    tasks = load_tasks(reader, manifest, script_root)
+    main = script_root / manifest if script_root is not None else Path(manifest)
+    for name, root in (linked_manifests() if links is None else links).items():
+        if Path(name) == main:
+            continue
+        try:
+            linked = load_tasks(reader, name, Path(root))
+            duplicate = tasks.keys() & linked.keys()
+            if duplicate:
+                raise ValueError(f'Duplicate tasks: {", ".join(sorted(duplicate))}')
+            tasks.update(linked)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            if links is not None:
+                raise
+            # 一个项目的清单暂时不可读时，其他清单仍要按时执行。
+            logging.error('Cannot load task list %s: %s', name, error)
     return tasks
 
 
@@ -132,7 +155,7 @@ def run_task(reader, storage, name, task):
                         stdout=log, stderr=log, timeout=15,
                     )
                 else:
-                    source = read_script(reader, task['script'])
+                    source = read_file(reader, task['script'])
                     result = subprocess.run(
                         ['/usr/bin/python3', '-'], input=source, stdout=log, stderr=log, timeout=180,
                         env={**os.environ, **task.get('environment', {})},
@@ -179,7 +202,7 @@ def supervise(reader, manifest, storage, script_root):
     with ThreadPoolExecutor() as workers:
         while True:
             try:
-                tasks = load_tasks(reader, manifest, script_root)
+                tasks = load_all_tasks(reader, manifest, script_root)
                 for name in list(running):
                     if running[name].done():
                         running.pop(name).result()
@@ -206,7 +229,11 @@ def main():
     arguments = parser.parse_args()
     if arguments.probe:
         try:
-            compile(read_script(arguments.reader, arguments.probe), arguments.probe, 'exec')
+            data = read_file(arguments.reader, arguments.probe)
+            if Path(arguments.probe).suffix == '.json':
+                parse_tasks(data)
+            else:
+                compile(data, arguments.probe, 'exec')
         except PermissionError as error:
             print(error, file=sys.stderr)
             return os.EX_NOPERM
@@ -222,7 +249,7 @@ def main():
     if script_root is not None:
         script_root = script_root.expanduser().resolve(strict=True)
     if arguments.check or arguments.run:
-        tasks = load_tasks(arguments.reader, arguments.manifest, script_root)
+        tasks = load_all_tasks(arguments.reader, arguments.manifest, script_root)
         if arguments.run:
             if arguments.run not in tasks:
                 raise ValueError(f'Task does not exist: {arguments.run}')
@@ -231,7 +258,7 @@ def main():
             if 'app' in task:
                 installed_app(task['app'])
             else:
-                compile(read_script(arguments.reader, task['script']), task['script'], 'exec')
+                compile(read_file(arguments.reader, task['script']), task['script'], 'exec')
             logging.info('%s validated', name)
         return 0
     supervise(arguments.reader, arguments.manifest, STORAGE, script_root)

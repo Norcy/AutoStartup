@@ -62,6 +62,24 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(resolved['absolute'], legacy['absolute'])
         self.assertEqual(resolved['app'], legacy['app'])
 
+    def test_linked_manifests_keep_existing_tasks_and_reject_duplicates(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / 'local.json'
+            project = root / 'project.json'
+            local.write_text(json.dumps({'local': {'script': 'local.py', 'on_start': True}}))
+            project.write_text(json.dumps({'project': {'script': 'job.py', 'on_start': True}}))
+            links = {str(project): str(root)}
+            tasks = dispatch.load_all_tasks(None, str(local), links=links)
+            self.assertEqual(set(tasks), {'local', 'project'})
+            self.assertEqual(tasks['project']['script'], str(root / 'job.py'))
+            project.write_text(json.dumps({'local': {'script': 'other.py', 'on_start': True}}))
+            with self.assertRaisesRegex(ValueError, 'Duplicate tasks: local'):
+                dispatch.load_all_tasks(None, str(local), links=links)
+            with patch.object(dispatch, 'linked_manifests', return_value=links), self.assertLogs(level='ERROR'):
+                tasks = dispatch.load_all_tasks(None, str(local))
+            self.assertEqual(tasks['local']['script'], 'local.py')
+
     def test_invalid_app_or_script_path(self):
         for task in (
             {'app': '../Example.app'},
