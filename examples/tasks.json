@@ -1,0 +1,7 @@
+{
+    "hello": {
+        "script": "examples/hello.py",
+        "on_start": true,
+        "daily": "09:00"
+    }
+}
