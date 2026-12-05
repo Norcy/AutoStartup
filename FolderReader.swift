@@ -5,10 +5,15 @@ func fileURL(in directory: URL, relativePath: String) throws -> URL {
     let root = directory.resolvingSymlinksInPath().standardizedFileURL
     let file = root.appendingPathComponent(relativePath).resolvingSymlinksInPath().standardizedFileURL
     let parts = relativePath.split(separator: "/")
-    guard !relativePath.hasPrefix("/"), !parts.contains(".."), file.path.hasPrefix(root.path + "/") else {
+    guard !relativePath.hasPrefix("/"), !parts.contains(".."), file.pathComponents.starts(with: root.pathComponents) else {
         throw CocoaError(.fileReadNoPermission)
     }
     return file
+}
+
+func bookmarkURL(in storage: URL, for folder: URL) -> URL {
+    let hash = SHA256.hash(data: Data(folder.path.utf8)).map { String(format: "%02x", $0) }.joined()
+    return storage.appendingPathComponent("\(hash).bookmark")
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -23,25 +28,12 @@ do {
     }
     let scriptReader = Bundle.main.bundleIdentifier == "com.norcy.AutoStartup.script-reader"
     let path = arguments[1]
-    let relativePath: String
-    let expectedFolder: URL?
-    let bookmark: URL
-    if scriptReader {
-        guard path.hasPrefix("/") else {
-            throw CocoaError(.fileReadInvalidFileName)
-        }
-        let script = URL(fileURLWithPath: path).standardizedFileURL
-        let parent = script.deletingLastPathComponent()
-        let hash = SHA256.hash(data: Data(parent.path.utf8)).map { String(format: "%02x", $0) }.joined()
-        relativePath = script.lastPathComponent
-        expectedFolder = parent
-        // 授权脚本所在目录，代码文件被编辑器替换后仍能读取最新版本。
-        bookmark = storage.appendingPathComponent("\(hash).bookmark")
-    } else {
-        relativePath = path
-        expectedFolder = nil
-        bookmark = storage.appendingPathComponent("tasks.bookmark")
+    if scriptReader && !path.hasPrefix("/") {
+        throw CocoaError(.fileReadInvalidFileName)
     }
+    let script = scriptReader ? URL(fileURLWithPath: path).standardizedFileURL : nil
+    var relativePath = path
+    var bookmark = storage.appendingPathComponent("tasks.bookmark")
 
     if authorizing {
         let app = NSApplication.shared
@@ -49,21 +41,25 @@ do {
         app.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.title = "Authorize AutoStartup"
-        panel.message = "Select the folder containing \(relativePath)."
+        panel.message = "Select the folder containing \(script?.lastPathComponent ?? path). You can select a parent folder to include its subfolders."
         panel.prompt = "Allow Read Access"
-        panel.directoryURL = expectedFolder ?? URL(
+        panel.directoryURL = script?.deletingLastPathComponent() ?? URL(
             fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true
         )
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let folder = panel.url else {
+        guard panel.runModal() == .OK, let selected = panel.url else {
             exit(1)
         }
 
-        if let expectedFolder,
-           expectedFolder.resolvingSymlinksInPath().path != folder.resolvingSymlinksInPath().path {
-            throw CocoaError(.fileReadNoPermission)
+        let folder = selected.standardizedFileURL
+        if let script {
+            guard script.pathComponents.starts(with: folder.pathComponents) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            relativePath = script.pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
+            bookmark = bookmarkURL(in: storage, for: folder)
         }
         _ = try Data(contentsOf: fileURL(in: folder, relativePath: relativePath))
         let data = try folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
@@ -71,8 +67,18 @@ do {
         try data.write(to: bookmark, options: .atomic)
         print(folder.path)
     } else {
-        if scriptReader && !FileManager.default.fileExists(atPath: bookmark.path) {
-            throw CocoaError(.fileReadNoPermission)
+        if let script {
+            // 从脚本所在目录逐级向上找授权，同一目录下的任务可以复用权限。
+            var folder = script.deletingLastPathComponent()
+            bookmark = bookmarkURL(in: storage, for: folder)
+            while !FileManager.default.fileExists(atPath: bookmark.path) {
+                if folder.path == "/" {
+                    throw CocoaError(.fileReadNoPermission)
+                }
+                folder.deleteLastPathComponent()
+                bookmark = bookmarkURL(in: storage, for: folder)
+            }
+            relativePath = script.pathComponents.dropFirst(folder.pathComponents.count).joined(separator: "/")
         }
         var stale = false
         let folder = try URL(

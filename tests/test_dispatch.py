@@ -48,6 +48,20 @@ class DispatchTests(unittest.TestCase):
                 self.assertEqual(read.call_count, 2)
             self.assertEqual((storage / 'task.log').read_text(), 'first\nsecond\n')
 
+    def test_repository_script_root_keeps_manifest_portable(self):
+        data = json.dumps({
+            'relative': {'script': 'checks/job.py', 'on_start': True},
+            'absolute': {'script': '/other/job.py', 'on_start': True},
+            'app': {'app': 'Example.app', 'on_start': True},
+        }).encode()
+        with patch.object(dispatch, 'read_source', return_value=data):
+            legacy = dispatch.load_tasks(None, 'tasks.json')
+            resolved = dispatch.load_tasks(None, 'tasks.json', Path('/project'))
+        self.assertEqual(legacy['relative']['script'], 'checks/job.py')
+        self.assertEqual(resolved['relative']['script'], '/project/checks/job.py')
+        self.assertEqual(resolved['absolute'], legacy['absolute'])
+        self.assertEqual(resolved['app'], legacy['app'])
+
     def test_invalid_app_or_script_path(self):
         for task in (
             {'app': '../Example.app'},

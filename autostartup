@@ -18,12 +18,16 @@ def probe_script(script):
     launchctl = '/bin/launchctl'
     label = f'com.norcy.AutoStartup.probe.{uuid.uuid4().hex}'
     job = f'gui/{os.getuid()}/{label}'
+    STORAGE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(dir=STORAGE) as directory:
         errors = Path(directory) / 'stderr'
+        dispatcher = Path(directory) / 'dispatch.py'
+        source = Path(__file__).resolve().with_name('dispatch.py')
+        dispatcher.write_bytes(source.read_bytes())
         # 用和正式任务相同的后台环境检查。终端能读取的目录可能禁止 LaunchAgent 访问。
         subprocess.run([
             launchctl, 'submit', '-l', label, '-e', str(errors), '--',
-            '/usr/bin/python3', str(STORAGE / 'dispatch.py'), '--probe', str(script),
+            '/usr/bin/python3', str(dispatcher), '--probe', str(script),
         ], check=True)
         try:
             deadline = time.monotonic() + 25
@@ -38,6 +42,20 @@ def probe_script(script):
             subprocess.run([launchctl, 'remove', label], check=True)
 
 
+def authorize_script(script):
+    if not script.is_absolute() or script.suffix != '.py' or '..' in script.parts:
+        raise ValueError('请输入 Python 脚本的绝对路径')
+    code, detail = probe_script(script)
+    if code == os.EX_NOPERM:
+        if not SCRIPT_READER.is_file():
+            builder = Path(__file__).resolve().with_name('build-reader.sh')
+            subprocess.run(['/bin/bash', str(builder), str(SCRIPT_READER.parents[2]), 'script'], check=True)
+        subprocess.run([str(SCRIPT_READER), '--authorize', str(script)], stdout=subprocess.DEVNULL, check=True)
+        code, detail = probe_script(script)
+    if code != 0:
+        raise RuntimeError(detail or f'后台检查失败。退出码 {code}')
+
+
 def main():
     parser = argparse.ArgumentParser(prog='autostartup', description='管理 Mac 上的自定义启动任务')
     parser.add_argument('--folder', type=Path, help='指定现有任务文件夹')
@@ -49,6 +67,8 @@ def main():
     add.add_argument('--daily', metavar='HH:MM', help='每天运行的时间')
     add.add_argument('--name', help='指定任务名称')
     commands.add_parser('list', help='查看任务')
+    authorize = commands.add_parser('authorize', help='检查脚本是否需要授予后台读取权限')
+    authorize.add_argument('script', type=Path)
     args = parser.parse_args()
 
     if args.command == 'install':
@@ -56,6 +76,10 @@ def main():
         return subprocess.run(['/usr/bin/python3', str(installer), '--quick-start']).returncode
 
     try:
+        if args.command == 'authorize':
+            authorize_script(args.script.expanduser())
+            print('脚本可由后台读取')
+            return 0
         folder = None
         if args.folder is None and PERSONAL_TASKS.is_file():
             manifest = PERSONAL_TASKS
@@ -119,15 +143,7 @@ def main():
             updated = (json.dumps(tasks, ensure_ascii=False, indent=4) + '\n').encode()
             parse_tasks(updated)
             if folder is None and 'script' in task:
-                code, detail = probe_script(target)
-                if code == os.EX_NOPERM:
-                    if not SCRIPT_READER.is_file():
-                        builder = Path(__file__).resolve().with_name('build-reader.sh')
-                        subprocess.run(['/bin/bash', str(builder), str(SCRIPT_READER.parents[2]), 'script'], check=True)
-                    subprocess.run([str(SCRIPT_READER), '--authorize', str(target)], stdout=subprocess.DEVNULL, check=True)
-                    code, detail = probe_script(target)
-                if code != 0:
-                    raise RuntimeError(detail or f'后台检查失败。退出码 {code}')
+                authorize_script(target)
             write_file(manifest, updated)
         print(f'已添加 {name}')
         return 0

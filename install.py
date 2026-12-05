@@ -14,6 +14,7 @@ LAUNCHCTL = '/bin/launchctl'
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--manifest', default='tasks.json', help='path relative to the authorized task folder')
+parser.add_argument('--script-root', type=Path, help='resolve relative script paths from this folder')
 parser.add_argument('--prepare', action='store_true', help='authorize and validate without registering the LaunchAgent')
 parser.add_argument('--authorize', action='store_true', help='choose the task folder again')
 parser.add_argument('--quick-start', action='store_true', help='install with a local task list')
@@ -52,7 +53,10 @@ else:
             selected_folder = Path(result.stdout.strip())
 
 python = '/usr/bin/python3'
-subprocess.run([python, str(source / 'dispatch.py'), '--manifest', args.manifest, '--check'], check=True)
+dispatcher_args = ['--manifest', args.manifest]
+if args.script_root is not None:
+    dispatcher_args.extend(['--script-root', str(args.script_root.expanduser().resolve(strict=True))])
+subprocess.run([python, str(source / 'dispatch.py'), *dispatcher_args, '--check'], check=True)
 
 if args.prepare:
     sys.exit(0)
@@ -62,7 +66,7 @@ agents.mkdir(parents=True, exist_ok=True)
 installed = STORAGE / 'dispatch.py'
 settings = plistlib.dumps({
     'Label': LABEL,
-    'ProgramArguments': [python, str(installed), '--manifest', args.manifest],
+    'ProgramArguments': [python, str(installed), *dispatcher_args],
     'RunAtLoad': True,
     'KeepAlive': True,
     'StandardErrorPath': str(STORAGE / 'launchd.log'),

@@ -54,10 +54,16 @@ def read_script(reader, script):
         return result.stdout
 
 
-def load_tasks(reader, manifest):
+def load_tasks(reader, manifest, script_root=None):
     path = Path(manifest)
     data = path.read_bytes() if path.is_absolute() else read_source(reader, manifest)
-    return parse_tasks(data)
+    tasks = parse_tasks(data)
+    if script_root is not None:
+        for task in tasks.values():
+            if 'script' in task:
+                # 仓库清单保留可移植的路径。后台从安装时指定的仓库目录读取源文件。
+                task['script'] = str(script_root / task['script'])
+    return tasks
 
 
 def parse_tasks(data):
@@ -157,7 +163,7 @@ def due_tasks(tasks, state, now, session):
             yield name, task, attempted
 
 
-def supervise(reader, manifest, storage):
+def supervise(reader, manifest, storage, script_root):
     domain = subprocess.check_output(['/bin/launchctl', 'print', f'gui/{os.getuid()}'], text=True)
     audit_session = re.search(r'^\s*asid = (\d+)$', domain, re.M)
     if audit_session is None:
@@ -171,7 +177,7 @@ def supervise(reader, manifest, storage):
     with ThreadPoolExecutor() as workers:
         while True:
             try:
-                tasks = load_tasks(reader, manifest)
+                tasks = load_tasks(reader, manifest, script_root)
                 for name in list(running):
                     if running[name].done():
                         running.pop(name).result()
@@ -190,6 +196,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--reader', type=Path, default=READER)
     parser.add_argument('--manifest', default='tasks.json')
+    parser.add_argument('--script-root', type=Path, help='resolve relative script paths from this folder')
     action = parser.add_mutually_exclusive_group()
     action.add_argument('--check', action='store_true')
     action.add_argument('--run')
@@ -209,8 +216,11 @@ def main():
         level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s',
         handlers=[logging.FileHandler(STORAGE / 'dispatch.log'), logging.StreamHandler()],
     )
+    script_root = arguments.script_root
+    if script_root is not None:
+        script_root = script_root.expanduser().resolve(strict=True)
     if arguments.check or arguments.run:
-        tasks = load_tasks(arguments.reader, arguments.manifest)
+        tasks = load_tasks(arguments.reader, arguments.manifest, script_root)
         if arguments.run:
             if arguments.run not in tasks:
                 raise ValueError(f'Task does not exist: {arguments.run}')
@@ -222,7 +232,7 @@ def main():
                 compile(read_script(arguments.reader, task['script']), task['script'], 'exec')
             logging.info('%s validated', name)
         return 0
-    supervise(arguments.reader, arguments.manifest, STORAGE)
+    supervise(arguments.reader, arguments.manifest, STORAGE, script_root)
     return 0
 
 
