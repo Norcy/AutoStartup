@@ -29,6 +29,7 @@ do {
         panel.title = "Authorize AutoStartup"
         panel.message = "Select the task folder containing \(arguments[1])."
         panel.prompt = "Allow Read Access"
+        panel.directoryURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
@@ -40,6 +41,7 @@ do {
         let data = try folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
         try data.write(to: bookmark, options: .atomic)
+        print(folder.path)
     } else {
         var stale = false
         let folder = try URL(
