@@ -11,6 +11,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 
+SCRIPT_SUFFIXES = ('.py', '.zsh', '')
 LABEL = 'com.norcy.AutoStartup'
 CONFIGURATION = Path.home() / 'Library/LaunchAgents' / f'{LABEL}.plist'
 TASK_LABEL_PREFIX = f'{LABEL}.task.'
@@ -117,10 +118,10 @@ def parse_tasks(data):
                 raise ValueError(f'{name}: app must be an installed .app name')
         if 'script' in task:
             if not isinstance(script, str):
-                raise ValueError(f'{name}: script must be a Python file path')
+                raise ValueError(f'{name}: script must be a Python or Zsh file path')
             path = PurePosixPath(script)
-            if '..' in path.parts or path.suffix != '.py':
-                raise ValueError(f'{name}: script must be a Python file path')
+            if '..' in path.parts or path.suffix not in SCRIPT_SUFFIXES:
+                raise ValueError(f'{name}: script must be a Python or Zsh file path')
         daily = task.get('daily')
         if daily is not None:
             if not isinstance(daily, str) or not re.fullmatch(r'[0-9]{2}:[0-9]{2}', daily):
@@ -132,6 +133,11 @@ def parse_tasks(data):
             raise ValueError(f'{name}: interval must be a positive number of seconds without daily or on_start')
         if not isinstance(on_start, bool) or (daily is None and not on_start and interval is None):
             raise ValueError(f'{name}: specify interval, daily or set on_start to true')
+        arguments = task.get('arguments', [])
+        if not isinstance(arguments, list) or not all(isinstance(value, str) and '\0' not in value for value in arguments):
+            raise ValueError(f'{name}: arguments must be a list of strings')
+        if 'app' in task and arguments:
+            raise ValueError(f'{name}: arguments are only supported for scripts')
         environment = task.get('environment', {})
         if not isinstance(environment, dict) or not all(
             key and '=' not in key and '\0' not in key and isinstance(value, str) and '\0' not in value
@@ -142,6 +148,18 @@ def parse_tasks(data):
             raise ValueError(f'{name}: environment is only supported for scripts')
     return tasks
 
+
+def script_command(path, source, arguments, *, validate=False):
+    if Path(path).suffix == '.py':
+        if validate:
+            compile(source, path, 'exec')
+        return ['/usr/bin/python3', '-', *arguments]
+    if not source.startswith(b'#!/bin/zsh\n'):
+        raise ValueError(f'{path}: Zsh scripts must start with #!/bin/zsh')
+    if validate:
+        subprocess.run(['/bin/zsh', '-n'], input=source, check=True, timeout=15)
+    # 通过标准输入执行，让后台沿用项目目录的读取授权。
+    return ['/bin/zsh', '-s', '--', *arguments]
 
 def installed_app(name):
     for directory in (Path.home() / 'Applications', Path('/Applications')):
@@ -175,7 +193,8 @@ def run_task(reader, storage, name, task, schedule=None):
                 else:
                     source = read_file(reader, task['script'])
                     result = subprocess.run(
-                        ['/usr/bin/python3', '-'], input=source, stdout=log, stderr=log, timeout=180,
+                        script_command(task['script'], source, task.get('arguments', [])),
+                        input=source, stdout=log, stderr=log, timeout=180,
                         env={**os.environ, **task.get('environment', {})},
                     )
             except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
@@ -249,7 +268,7 @@ def main():
             if Path(arguments.probe).suffix == '.json':
                 parse_tasks(data)
             else:
-                compile(data, arguments.probe, 'exec')
+                script_command(arguments.probe, data, [], validate=True)
         except PermissionError as error:
             print(error, file=sys.stderr)
             return os.EX_NOPERM
@@ -271,7 +290,8 @@ def main():
             if 'app' in task:
                 installed_app(task['app'])
             else:
-                compile(read_file(arguments.reader, task['script']), task['script'], 'exec')
+                script = task['script']
+                script_command(script, read_file(arguments.reader, script), task.get('arguments', []), validate=True)
             logging.info('%s validated', name)
         return 0
     name = arguments.run or arguments.trigger

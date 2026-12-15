@@ -80,6 +80,25 @@ class DispatchTests(unittest.TestCase):
                 tasks = dispatch.load_all_tasks(None, str(local))
             self.assertEqual(tasks['local']['script'], 'local.py')
 
+    def test_periodic_zsh_script_receives_arguments(self):
+        task = {'script': 'reverse', 'interval': 5, 'arguments': ['run-once']}
+        parsed = dispatch.parse_tasks(json.dumps({'reverse': task}))
+        self.assertEqual(parsed['reverse']['interval'], 5)
+        with TemporaryDirectory() as temporary:
+            storage = Path(temporary)
+            with patch.object(dispatch, 'read_source', return_value=b'#!/bin/zsh\nprint -r -- "$1"'):
+                for _ in range(2):
+                    self.assertEqual(dispatch.run_task(None, storage, 'reverse', parsed['reverse']), 0)
+            self.assertEqual((storage / 'reverse.log').read_text(), 'run-once\nrun-once\n')
+            self.assertFalse((storage / 'schedule.json').exists())
+
+    def test_invalid_periodic_configurations(self):
+        for settings in ({'interval': 0}, {'interval': True}, {'interval': 5, 'on_start': True},
+                         {'interval': 5, 'daily': '04:30'}, {'interval': 5, 'arguments': 'run-once'}):
+            task = {'script': 'reverse', **settings}
+            with self.assertRaises(ValueError):
+                dispatch.parse_tasks(json.dumps({'reverse': task}))
+
     def test_invalid_app_or_script_path(self):
         for task in (
             {'app': '../Example.app'},
