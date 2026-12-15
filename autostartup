@@ -14,8 +14,8 @@ import unicodedata
 import uuid
 
 from dispatch import (
-    LINKS, READER, SCRIPT_READER, STORAGE, TASK_LOCATION, configured_arguments, installed_app,
-    linked_manifests, load_all_tasks, load_tasks, parse_tasks, write_file,
+    LINKS, READER, SCRIPT_READER, SCRIPT_SUFFIXES, STORAGE, TASK_LOCATION, configured_arguments, installed_app,
+    linked_manifests, load_all_tasks, load_tasks, parse_tasks, script_command, write_file,
 )
 
 
@@ -48,8 +48,8 @@ def probe_file(path):
 
 
 def authorize_file(path):
-    if not path.is_absolute() or path.suffix not in ('.py', '.json') or '..' in path.parts:
-        raise ValueError('请输入 Python 脚本或 JSON 清单的绝对路径')
+    if not path.is_absolute() or path.suffix not in (*SCRIPT_SUFFIXES, '.json') or '..' in path.parts:
+        raise ValueError('请输入 Python、Zsh 脚本或 JSON 清单的绝对路径')
     code, detail = probe_file(path)
     if code == os.EX_NOPERM:
         if not SCRIPT_READER.is_file():
@@ -79,7 +79,7 @@ def main():
     commands.add_parser('install', help='首次安装')
     commands.add_parser('apply', help='应用任务清单的修改')
     add = commands.add_parser('add', help='添加脚本或应用')
-    add.add_argument('target', help='Python 脚本的绝对路径或已安装的应用名称')
+    add.add_argument('target', help='Python 或 Zsh 脚本的绝对路径或已安装的应用名称')
     add.add_argument('--daily', metavar='HH:MM', help='每天运行的时间')
     add.add_argument('--name', help='指定任务名称')
     commands.add_parser('list', help='查看任务')
@@ -188,7 +188,7 @@ def main():
             if not script.is_relative_to(folder):
                 raise ValueError('这个任务清单仍使用原来的目录授权')
             relative = script.relative_to(folder)
-            compile(script.read_bytes(), str(relative), 'exec')
+            script_command(str(relative), script.read_bytes(), [], validate=True)
             task = {'script': relative.as_posix()}
         if args.daily is None:
             task['on_start'] = True

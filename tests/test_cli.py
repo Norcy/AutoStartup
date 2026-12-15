@@ -35,6 +35,20 @@ class CommandLineTests(unittest.TestCase):
             listed = subprocess.run([cli, 'list'], env=env, capture_output=True, text=True, check=True)
             self.assertRegex(listed.stdout, r'hello +每天 09:00 +hello\.py')
 
+    def test_add_zsh_in_selected_folder(self):
+        cli = Path(__file__).resolve().parents[1] / 'autostartup'
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest = folder / 'tasks.json'
+            manifest.write_text('{}')
+            for filename in ('reverse', 'hello.zsh'):
+                (folder / filename).write_text('#!/bin/zsh\nprint ok\n')
+                subprocess.run(
+                    [cli, '--folder', folder, 'add', filename], check=True, capture_output=True,
+                    env={**os.environ, 'HOME': directory},
+                )
+            self.assertEqual(set(json.loads(manifest.read_text())), {'reverse', 'hello'})
+
     def test_list_uses_the_installed_repository_manifest(self):
         cli = Path(__file__).resolve().parents[1] / 'autostartup'
         with TemporaryDirectory() as directory:
