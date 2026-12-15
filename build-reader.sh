@@ -4,10 +4,12 @@ set -euo pipefail
 source_dir="$(cd "$(dirname "$0")" && pwd)"
 app="$1"
 executable="FolderReader"
+entitlements="Reader.entitlements"
 identifier="com.norcy.AutoStartup.reader"
 display_name="AutoStartup Folder Reader"
 if [[ "${2:-}" == "script" ]]; then
     executable="ScriptReader"
+    entitlements="ScriptReader.entitlements"
     identifier="com.norcy.AutoStartup.script-reader"
     display_name="AutoStartup Script Reader"
 fi
@@ -32,5 +34,5 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 /usr/bin/xcrun swiftc -module-cache-path "${TMPDIR:-/tmp}/autostartup-swift-cache" \
     "$source_dir/FolderReader.swift" -o "$app/Contents/MacOS/$executable"
-/usr/bin/codesign --force --sign - --entitlements "$source_dir/Reader.entitlements" "$app"
+/usr/bin/codesign --force --sign - --entitlements "$source_dir/$entitlements" "$app"
 /usr/bin/codesign --verify --strict "$app"

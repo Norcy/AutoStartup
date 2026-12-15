@@ -17,16 +17,18 @@ func bookmarkURL(in storage: URL, for folder: URL) -> URL {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-let authorizing = arguments.first == "--authorize"
+let scriptReader = Bundle.main.bundleIdentifier == "com.norcy.AutoStartup.script-reader"
+let grantWrite = scriptReader && arguments.first == "--authorize-write"
+let writing = scriptReader && arguments.first == "--write"
+let authorizing = grantWrite || arguments.first == "--authorize"
 
 do {
     let storage = try FileManager.default.url(
         for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
     ).appendingPathComponent("AutoStartup", isDirectory: true)
-    guard arguments.count == 2, authorizing || arguments.first == "--read" else {
+    guard arguments.count == 2, authorizing || writing || arguments.first == "--read" else {
         throw CocoaError(.fileReadInvalidFileName)
     }
-    let scriptReader = Bundle.main.bundleIdentifier == "com.norcy.AutoStartup.script-reader"
     let path = arguments[1]
     if scriptReader && !path.hasPrefix("/") {
         throw CocoaError(.fileReadInvalidFileName)
@@ -48,6 +50,11 @@ do {
         panel.directoryURL = script?.deletingLastPathComponent() ?? URL(
             fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true
         )
+        if grantWrite {
+            panel.message = "允许 AutoStartup 读取和写入所选目录及其子目录。"
+            panel.prompt = "授权读写"
+            panel.directoryURL = script
+        }
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
@@ -56,13 +63,21 @@ do {
         }
 
         let folder = selected.standardizedFileURL
+        if grantWrite && folder.path != script?.path {
+            throw CocoaError(.fileWriteNoPermission)
+        }
         if scriptReader {
             // 记住用户实际选择的目录。脚本是否可读由后台运行前检查。
             bookmark = bookmarkURL(in: storage, for: folder)
         } else {
             _ = try Data(contentsOf: fileURL(in: folder, relativePath: relativePath))
         }
-        let data = try folder.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess])
+        // 常规脚本授权仍保存只读书签，只有显式确认读写时才替换同一目录的权限。
+        var options: URL.BookmarkCreationOptions = [.withSecurityScope]
+        if !grantWrite {
+            options.insert(.securityScopeAllowOnlyReadAccess)
+        }
+        let data = try folder.bookmarkData(options: options)
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
         try data.write(to: bookmark, options: .atomic)
         print(folder.path)
@@ -89,7 +104,12 @@ do {
             throw CocoaError(.fileReadNoPermission)
         }
         defer { folder.stopAccessingSecurityScopedResource() }
-        FileHandle.standardOutput.write(try Data(contentsOf: fileURL(in: folder, relativePath: relativePath)))
+        let file = try fileURL(in: folder, relativePath: relativePath)
+        if writing {
+            try FileHandle.standardInput.readDataToEndOfFile().write(to: file, options: .atomic)
+        } else {
+            FileHandle.standardOutput.write(try Data(contentsOf: file))
+        }
     }
 } catch {
     FileHandle.standardError.write(Data("AutoStartup: \(error.localizedDescription)\n".utf8))
