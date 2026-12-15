@@ -117,6 +117,10 @@ do {
         let alert = NSAlert(error: error)
         alert.runModal()
     }
+    // 调用方可以重建不存在的文件，但不能把没有授权当成文件缺失。
+    if scriptReader && arguments.first == "--read", case CocoaError.fileReadNoSuchFile = error {
+        exit(EX_NOINPUT)
+    }
     if (error as NSError).domain == NSCocoaErrorDomain && (error as NSError).code == CocoaError.fileReadNoPermission.rawValue {
         exit(77)
     }
