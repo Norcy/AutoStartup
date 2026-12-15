@@ -45,6 +45,8 @@ def apply_jobs(domain, args, tasks, source):
             job['StartCalendarInterval'] = {'Hour': daily.hour, 'Minute': daily.minute}
         if interval is not None:
             job['StartInterval'] = interval
+            # launchd 默认限制两次启动至少间隔 10 秒，会拖慢 5 秒的端口转发任务。
+            job['ThrottleInterval'] = interval
         wanted[CONFIGURATION.with_name(f'{label}.plist')] = plistlib.dumps(job)
 
     candidates = set(wanted) | set(CONFIGURATION.parent.glob(f'{TASK_LABEL_PREFIX}*.plist'))
