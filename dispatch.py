@@ -1,24 +1,25 @@
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time as wall_time
 import fcntl
 import json
 import logging
 import os
+import plistlib
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
-import time
 
 LABEL = 'com.norcy.AutoStartup'
 CONFIGURATION = Path.home() / 'Library/LaunchAgents' / f'{LABEL}.plist'
+TASK_LABEL_PREFIX = f'{LABEL}.task.'
 STORAGE = Path.home() / 'Library/Application Support/AutoStartup'
 READER = Path.home() / 'Applications/AutoStartup Folder Reader.app/Contents/MacOS/FolderReader'
 TASK_LOCATION = STORAGE / 'task-location.json'
 PERSONAL_TASKS = STORAGE / 'tasks.json'
 LINKS = STORAGE / 'links.json'
+SETTINGS = STORAGE / 'settings.json'
 SCRIPT_READER = Path.home() / 'Applications/AutoStartup Script Reader.app/Contents/MacOS/ScriptReader'
 
 
@@ -29,6 +30,15 @@ def write_file(path, data):
         os.replace(temporary.name, path)
     finally:
         Path(temporary.name).unlink(missing_ok=True)
+
+
+def configured_arguments():
+    if SETTINGS.is_file():
+        return json.loads(SETTINGS.read_bytes())
+    if CONFIGURATION.is_file():
+        # 旧版本把清单参数放在常驻进程的启动配置里。迁移前仍要读取原配置。
+        return plistlib.loads(CONFIGURATION.read_bytes())['ProgramArguments'][2:]
+    return []
 
 
 def read_source(reader, path):
@@ -138,13 +148,15 @@ def installed_app(name):
     raise FileNotFoundError(f'App is not installed: {name}')
 
 
-def run_task(reader, storage, name, task):
+def run_task(reader, storage, name, task, schedule=None):
     with (storage / f'{name}.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             logging.info('%s already running', name)
             return 1
+        if schedule is not None and not claim_trigger(storage, name, schedule):
+            return 0
 
         with (storage / f'{name}.log').open('ab', buffering=0) as log:
             logging.info('%s started', name)
@@ -188,33 +200,28 @@ def due_tasks(tasks, state, now, session):
             yield name, task, attempted
 
 
-def supervise(reader, manifest, storage, script_root):
+def login_session():
     domain = subprocess.check_output(['/bin/launchctl', 'print', f'gui/{os.getuid()}'], text=True)
     audit_session = re.search(r'^\s*asid = (\d+)$', domain, re.M)
     if audit_session is None:
         raise RuntimeError('Cannot determine the current macOS login session')
     boot = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], text=True).strip()
-    # 同一次登录内调度器重启时，已退出的菜单栏应用不会被再次打开。
-    session = f'{boot}/{audit_session[1]}'
+    return f'{boot}/{audit_session[1]}'
+
+
+def claim_trigger(storage, name, schedule):
+    session = login_session() if schedule['on_start'] else None
     state_path = storage / 'schedule.json'
-    state = json.loads(state_path.read_text()) if state_path.exists() else {}
-    running = {}
-    with ThreadPoolExecutor() as workers:
-        while True:
-            try:
-                tasks = load_all_tasks(reader, manifest, script_root)
-                for name in list(running):
-                    if running[name].done():
-                        running.pop(name).result()
-                for name, task, attempted in due_tasks(tasks, state, datetime.now(), session):
-                    if name in running:
-                        continue
-                    state[name] = attempted
-                    write_file(state_path, json.dumps(state).encode())
-                    running[name] = workers.submit(run_task, reader, storage, name, task)
-            except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
-                logging.error('Cannot load or schedule tasks: %s', error)
-            time.sleep(30)
+    with (storage / '.schedule.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = json.loads(state_path.read_bytes()) if state_path.is_file() else {}
+        due = next(due_tasks({name: schedule}, state, datetime.now(), session), None)
+        if due is None:
+            return False
+        # 同一任务可能同时收到登录和定时触发。记录本轮尝试再运行可避免重复执行。
+        state[name] = due[2]
+        write_file(state_path, json.dumps(state).encode())
+        return True
 
 
 def main():
@@ -222,10 +229,13 @@ def main():
     parser.add_argument('--reader', type=Path, default=READER)
     parser.add_argument('--manifest', default='tasks.json')
     parser.add_argument('--script-root', type=Path, help='resolve relative script paths from this folder')
-    action = parser.add_mutually_exclusive_group()
+    action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--check', action='store_true')
     action.add_argument('--run')
+    action.add_argument('--trigger')
     action.add_argument('--probe')
+    parser.add_argument('--on-start', action='store_true')
+    parser.add_argument('--daily', type=wall_time.fromisoformat)
     arguments = parser.parse_args()
     if arguments.probe:
         try:
@@ -248,12 +258,9 @@ def main():
     script_root = arguments.script_root
     if script_root is not None:
         script_root = script_root.expanduser().resolve(strict=True)
-    if arguments.check or arguments.run:
-        tasks = load_all_tasks(arguments.reader, arguments.manifest, script_root)
-        if arguments.run:
-            if arguments.run not in tasks:
-                raise ValueError(f'Task does not exist: {arguments.run}')
-            return run_task(arguments.reader, STORAGE, arguments.run, tasks[arguments.run])
+    links = linked_manifests() if arguments.check else None
+    tasks = load_all_tasks(arguments.reader, arguments.manifest, script_root, links=links)
+    if arguments.check:
         for name, task in tasks.items():
             if 'app' in task:
                 installed_app(task['app'])
@@ -261,8 +268,13 @@ def main():
                 compile(read_file(arguments.reader, task['script']), task['script'], 'exec')
             logging.info('%s validated', name)
         return 0
-    supervise(arguments.reader, arguments.manifest, STORAGE, script_root)
-    return 0
+    name = arguments.run or arguments.trigger
+    if name not in tasks:
+        raise ValueError(f'Task does not exist: {name}')
+    schedule = None
+    if arguments.trigger:
+        schedule = {'on_start': arguments.on_start, 'daily': arguments.daily}
+    return run_task(arguments.reader, STORAGE, name, tasks[name], schedule)
 
 
 if __name__ == '__main__':

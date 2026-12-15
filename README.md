@@ -18,11 +18,11 @@
 
 - **启动只配一次**
 
-  安装一次 AutoStartup。以后添加任务只需登记脚本路径。每个任务都可以复用同一套启动设置。
+  安装一次 AutoStartup。以后登记脚本路径就能统一管理。运行时间由 macOS 调度。
 
 - **时间一处修改**
 
-  运行时间写在任务的原清单里。改清单即可生效。
+  在任务清单里改时间。执行 `./autostartup apply` 即可生效。
 
 - **脚本改完就能用**
 
@@ -44,6 +44,7 @@
 
    ```sh
    ./autostartup add /path/to/my-task.py
+   ./autostartup apply
    ```
 
    任务默认在登录时运行。想每天早上 9 点运行就加 `--daily 09:00`。
@@ -56,10 +57,11 @@
 
 ## 接入项目
 
-已有任务清单时直接登记。修改原清单就会生效。
+已有任务清单时直接登记。以后增删任务或修改时间后再次执行 `./autostartup apply`。
 
 ```sh
 ./autostartup link /path/to/project/tasks.json
+./autostartup apply
 ```
 
 脚本路径默认相对于清单所在目录。清单放在子目录时可以用 `--root` 指定项目根目录。任务名称不能和已登记的任务重复。
