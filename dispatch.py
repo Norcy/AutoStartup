@@ -127,8 +127,11 @@ def parse_tasks(data):
                 raise ValueError(f'{name}: daily must be HH:MM')
             task['daily'] = wall_time.fromisoformat(daily)
         on_start = task.get('on_start', False)
-        if not isinstance(on_start, bool) or (daily is None and not on_start):
-            raise ValueError(f'{name}: specify daily or set on_start to true')
+        interval = task.get('interval')
+        if 'interval' in task and (type(interval) is not int or interval < 1 or daily is not None or on_start):
+            raise ValueError(f'{name}: interval must be a positive number of seconds without daily or on_start')
+        if not isinstance(on_start, bool) or (daily is None and not on_start and interval is None):
+            raise ValueError(f'{name}: specify interval, daily or set on_start to true')
         environment = task.get('environment', {})
         if not isinstance(environment, dict) or not all(
             key and '=' not in key and '\0' not in key and isinstance(value, str) and '\0' not in value
@@ -153,13 +156,16 @@ def run_task(reader, storage, name, task, schedule=None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            logging.info('%s already running', name)
+            if 'interval' not in task:
+                logging.info('%s already running', name)
             return 1
         if schedule is not None and not claim_trigger(storage, name, schedule):
             return 0
 
         with (storage / f'{name}.log').open('ab', buffering=0) as log:
-            logging.info('%s started', name)
+            # 秒级任务只有异常才写调度日志，避免正常执行占满日志。
+            if 'interval' not in task:
+                logging.info('%s started', name)
             try:
                 if 'app' in task:
                     result = subprocess.run(
@@ -178,7 +184,7 @@ def run_task(reader, storage, name, task, schedule=None):
 
         if result.returncode != 0:
             logging.error('%s exited with code %d; see %s.log', name, result.returncode, name)
-        else:
+        elif 'interval' not in task:
             logging.info('%s succeeded', name)
         return result.returncode
 

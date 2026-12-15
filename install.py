@@ -30,7 +30,10 @@ def apply_jobs(domain, args, tasks, source):
     wanted = {}
     for name, task in tasks.items():
         label = TASK_LABEL_PREFIX + name
-        command = ['/usr/bin/python3', str(installed), *args, '--trigger', name]
+        interval = task.get('interval')
+        # 固定间隔交给 launchd，跳过会合并登录和每日触发的状态记录。
+        action = '--run' if interval is not None else '--trigger'
+        command = ['/usr/bin/python3', str(installed), *args, action, name]
         # 登录时也检查当天是否已过定时点，以便补跑当天错过的任务。
         job = {'Label': label, 'ProgramArguments': command, 'RunAtLoad': True,
                'StandardErrorPath': str(STORAGE / 'launchd.log')}
@@ -40,6 +43,8 @@ def apply_jobs(domain, args, tasks, source):
         if daily is not None:
             command.extend(['--daily', daily.strftime('%H:%M')])
             job['StartCalendarInterval'] = {'Hour': daily.hour, 'Minute': daily.minute}
+        if interval is not None:
+            job['StartInterval'] = interval
         wanted[CONFIGURATION.with_name(f'{label}.plist')] = plistlib.dumps(job)
 
     candidates = set(wanted) | set(CONFIGURATION.parent.glob(f'{TASK_LABEL_PREFIX}*.plist'))

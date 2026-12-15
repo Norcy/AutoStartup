@@ -142,6 +142,8 @@ def main():
                     times.append('登录时')
                 if 'daily' in task:
                     times.append(task['daily'].strftime('每天 %H:%M'))
+                if 'interval' in task:
+                    times.append(f"每 {task['interval']} 秒")
                 rows.append((name, ' / '.join(times), task.get('script') or task['app']))
             widths = [max(map(display_width, column)) for column in zip(*rows)]
             for index, row in enumerate(rows):
